@@ -1,0 +1,34 @@
+# 本地开发资料和原型中的真实会话信息
+/poc/
+/*开发备忘录*.md
+/.codex/
+/.agents/
+**/.usage-host-check-*/
+**/.codex-panel-check-*/
+
+# 本机会话、日志和数据库
+*.jsonl
+*.jsonl.zst
+*.log
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+
+# 凭据和本地设置
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+auth.json
+credentials.json
+
+# 依赖、打包产物和临时文件
+node_modules/
+coverage/
+releases/
+*.zip
+*.tmp
+.DS_Store
+Thumbs.db

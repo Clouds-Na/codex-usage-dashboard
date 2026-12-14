@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>额度消耗仪表盘</title>
+<style>/* STYLES */</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand">
+      <svg aria-hidden="true" viewBox="0 0 36 36"><rect width="36" height="36" rx="11" fill="#076c59"/><path d="M9 25V18M17 25V11M25 25V16" stroke="#fff" stroke-width="4" stroke-linecap="round"/><circle cx="25" cy="9" r="2.6" fill="#a7edb7"/></svg>
+      <h1>额度消耗</h1>
+    </div>
+    <div class="controls">
+      <button type="button" id="auto" title="暂停自动刷新" aria-pressed="true"><i></i><span>自动更新</span></button>
+      <button type="button" class="icon" id="refresh" title="立即刷新" aria-label="立即刷新">
+        <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></svg>
+      </button>
+    </div>
+  </header>
+  <div id="notice" role="status" hidden></div>
+  <div id="empty" role="status"><div class="loading"></div><strong id="empty-title">正在读取本地记录…</strong><p id="empty-hint"></p></div>
+  <div id="content" hidden>
+    <section>
+      <div class="heading">
+        <h2 id="quota-title">账户额度</h2>
+        <div class="tabs" id="mode" role="group" aria-label="额度显示方式">
+          <button aria-pressed="true" data-key="used">已用</button><button aria-pressed="false" data-key="left">剩余</button>
+        </div>
+      </div>
+      <div id="windows"></div>
+      <template id="window-card">
+        <article class="quota card">
+          <div class="dial">
+            <svg viewBox="0 0 84 84" aria-hidden="true">
+              <circle class="track" cx="42" cy="42" r="37"/>
+              <circle class="arc" cx="42" cy="42" r="37" pathLength="100" stroke-dasharray="0 100"/>
+            </svg>
+            <b>—</b>
+          </div>
+          <div class="window-info">
+            <h3></h3>
+            <div class="countdown"></div>
+            <div class="stamp"></div>
+          </div>
+        </article>
+      </template>
+    </section>
+    <section>
+      <div class="heading">
+        <h2>当前会话</h2>
+        <div class="tabs" id="scope" role="group" aria-label="Token 统计范围">
+          <button data-key="all" aria-pressed="true">累计</button>
+          <button data-key="turn" aria-pressed="false">最新一轮</button>
+          <button data-key="last" aria-pressed="false">最近调用</button>
+        </div>
+      </div>
+      <article class="summary">
+        <div class="totals">
+          <div><div class="caption" id="totals-label">累计 Token</div><strong id="total"></strong></div>
+          <div class="rate"><div class="caption">缓存命中率</div><strong id="rate"></strong></div>
+        </div>
+        <div id="meter" role="img"><div></div></div>
+        <div class="metrics">
+          <div><span>输入</span><b id="input"></b></div>
+          <div><span>缓存命中</span><b id="cached"></b></div>
+          <div><span>输出</span><b id="output"></b></div>
+          <div><span>其中推理</span><b id="reasoning"></b></div>
+        </div>
+        <div id="summary-note" hidden></div>
+      </article>
+    </section>
+    <section>
+      <div class="heading">
+        <div class="group-title"><h2>每轮消耗</h2><span id="rounds"></span></div>
+        <div class="pages">
+          <button id="older" class="icon" title="更早的轮次" aria-label="更早的轮次"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button>
+          <button id="newer" class="icon" title="更新的轮次" aria-label="更新的轮次"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+        </div>
+      </div>
+      <article class="chart card">
+        <div id="tooltip"></div>
+        <div id="plot">
+          <div class="ticks" aria-hidden="true"><span id="max"></span><span id="mid"></span><span>0</span></div>
+          <div id="bars" role="group" aria-label="点击柱形查看该轮的 Token 明细"></div>
+        </div>
+        <div class="chart-foot">
+          <span id="range"></span>
+          <button id="details" aria-expanded="false" aria-controls="table"><span>展开明细</span><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+        </div>
+        <div id="table" hidden>
+          <div class="row columns"><span>轮次与时间</span><span>用量记录</span><span>缓存命中率</span><span>Token</span></div>
+          <div id="records"></div>
+        </div>
+      </article>
+    </section>
+    <footer>
+      <span id="updated"></span>
+      <button id="help" aria-expanded="false" aria-controls="explain">统计说明 <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-5m0-3h.01"/></svg></button>
+    </footer>
+    <div id="explain" class="card" hidden>
+      <p>额度取自本机同账户的最近有效记录。百分比和重置时间可能滞后，窗口到期后等待新记录。倒计时使用本机时间。</p>
+      <p>缓存命中率 = 命中缓存的输入 ÷ 全部输入。输入已含缓存，输出已含推理。总量以日志中的总 Token 为准。</p>
+      <p>点击柱形或明细行查看单轮。每轮按累计量的变化计算，一轮可有多条用量记录。标有“记录不全”的轮次仅供参考。</p>
+      <p id="local-detail"></p>
+    </div>
+  </div>
+</main>
+<script>/* SCRIPT */</script>
+</body>
+</html>

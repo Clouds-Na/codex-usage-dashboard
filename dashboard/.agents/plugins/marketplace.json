@@ -1,0 +1,10 @@
+{
+  "name": "local-usage",
+  "interface": {"displayName": "本地用量工具"},
+  "plugins": [{
+    "name": "usage-dashboard",
+    "source": {"source": "local", "path": "./plugins/usage-dashboard"},
+    "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+    "category": "Productivity"
+  }]
+}
