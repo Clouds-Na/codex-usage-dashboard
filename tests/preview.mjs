@@ -16,11 +16,17 @@ let sum=0;
 const limits={primary:limit(61,300,now+7777000),secondary:limit(27,10080,now+391500000)};
 const source=meta(idA)+totals.map((n,i)=>round(sum+=n,n,now-(totals.length-1-i)*120000,limits)).join('');
 for (const line of source.trim().split('\n')) sample.accept(JSON.parse(line));
-const get=end=>({...snapshot(sample,[sample],end),watching:true,limited:false,readAt:Date.now()});
+let from='2026-12-13';
+const get=(end,date)=>{
+  if(typeof date==='string')from=date;
+  return {...snapshot(sample,[sample],end),watching:true,limited:false,readAt:Date.now(),
+    history:{from,earliest:'2026-12-10',today:'2026-12-14',todayTotal:12756932,
+      total:from==='2026-12-14'?12756932:from?35810943:127865302,zone:'Asia/Shanghai',sessions:24,persistent:true}};
+};
 const browser=await chromium.launch({channel:process.env.EDGE_CHANNEL||'msedge',headless:true});
 const errors=[];
 try {
-  const page=await browser.newPage({viewport:{width:660,height:860},reducedMotion:'reduce'});
+  const page=await browser.newPage({viewport:{width:660,height:1020},reducedMotion:'reduce'});
   page.setDefaultTimeout(3500);
   page.on('pageerror',e=>errors.push(e.message));
   page.on('request',r=>{if(r.url().startsWith('http'))errors.push(r.url())});
@@ -37,9 +43,11 @@ try {
       if(method==='ui/initialize')send({id,result:{hostContext:{theme:'light'}}});
       if(method==='ui/notifications/initialized')send({method:'ui/notifications/tool-result',params:{structuredContent:await window.fixture(0)}});
       if(method==='tools/call'){
-        if(params.name!=='read_local_usage')throw new Error(params.name);
+        if(!['read_local_usage','set_usage_start'].includes(params.name))throw new Error(params.name);
         window.calls++;
-        const data=await window.fixture(params.arguments.end);
+        const data=await window.fixture(params.arguments.end,
+          params.name==='set_usage_start'?params.arguments.start:null);
+        if(window.anonymous)data.history={error:'account'};
         if(window.expire)data.limits={primary:{...data.limits.primary,resetsAt:100}};
         if(window.conflict)data.thread='different';
         send({id,result:{structuredContent:data}});
@@ -55,7 +63,21 @@ try {
   assert.equal(await value('#total'),sum.toLocaleString('zh-CN'));
   assert.equal(await el('#bars button').count(),16);
   assert.equal(await value('.quota:first-child b'),'61%');
+  assert.equal(await value('#today-total'),'12,756,932');
+  assert.equal(await value('#period-total'),'35,810,943');
   await el('main').screenshot({path:join(dest,'仪表盘预览.png')});
+  const selectDate=async date=>{
+    await press('#period');
+    if(date){await el('#start-date').fill(date);await press('#apply-date')}
+    else await press('#all-dates');
+    await el('#period-form').waitFor({state:'hidden'});
+  };
+  await selectDate('2026-12-14');
+  assert.equal(await value('#period-total'),'12,756,932');
+  assert.equal(await value('#total'),sum.toLocaleString('zh-CN'));
+  await selectDate('');
+  assert.equal(await value('#period-total'),'127,865,302');
+  assert.equal(await value('#period-text'),'全部日期');
   await press('#mode [data-key=left]');
   assert.equal(await value('.quota:first-child b'),'39%');
   await press('#bars [data-turn="9"]');
@@ -73,14 +95,21 @@ try {
   await press('#records [data-turn="16"]');
   assert.equal(await value('#total'),totals[15].toLocaleString('zh-CN'));
   await press('#help');
+  await press('#period');
   for(const width of [300,360,380,425,530,540,640,800,1080]){
     await page.setViewportSize({width,height:815});
     // The summary's decorative pseudo-element is intentionally clipped. Check its actual content.
-    const overflow=await el('body').evaluate(body=>[body,...body.querySelectorAll('.totals,.quota,.row,.metrics,.heading')]
+    const overflow=await el('body').evaluate(body=>[body,...body.querySelectorAll('.totals,.quota,.row,.metrics,.heading,.history-numbers>div,.period-inputs')]
       .filter(node=>node.scrollWidth-node.clientWidth>1).map(node=>[node.className,node.scrollWidth-node.clientWidth]));
     assert.deepEqual(overflow,[],width+'px content overflow: '+JSON.stringify(overflow));
   }
-  await press('#details');await press('#help');
+  await press('#details');await press('#help');await press('#period');
+  await selectDate('2026-12-13');
+  await page.evaluate(()=>window.anonymous=true);
+  await press('#refresh');await el('#history-info').waitFor({state:'visible'});
+  assert.equal(await el('#period').isVisible(),false);
+  await page.evaluate(()=>window.anonymous=false);
+  await press('#refresh');await el('#period').waitFor({state:'visible'});
   await page.setViewportSize({width:380,height:1050});
   await page.evaluate(()=>window.handle({method:'ui/notifications/host-context-changed',params:{theme:'dark'}}));
   assert.equal(await el('html').evaluate(e=>e.style.colorScheme),'dark');

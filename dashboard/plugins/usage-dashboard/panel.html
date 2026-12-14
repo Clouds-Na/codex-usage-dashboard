@@ -48,6 +48,38 @@
         </article>
       </template>
     </section>
+    <section id="history" aria-labelledby="history-title">
+      <div class="heading">
+        <div class="group-title"><h2 id="history-title">本机全部会话</h2></div>
+        <button id="period" type="button" aria-expanded="false" aria-controls="period-form" title="设置累计起始日期">
+          <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4m8-4v4"/></svg>
+          <span id="period-text">全部日期</span>
+          <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+      </div>
+      <article class="history-card card">
+        <form id="period-form" hidden>
+          <label for="start-date">累计起始日期<span>含当天</span></label>
+          <div class="period-inputs">
+            <input id="start-date" type="date" required>
+            <button id="apply-date" type="submit">应用</button>
+            <button id="all-dates" type="button">全部日期</button>
+          </div>
+          <p id="date-hint" role="status"></p>
+        </form>
+        <div class="history-numbers" id="history-numbers">
+          <div>
+            <h3><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>今日 Token</h3>
+            <strong id="today-total">—</strong>
+          </div>
+          <div>
+            <h3><svg viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>累计 Token</h3>
+            <strong id="period-total">—</strong>
+          </div>
+        </div>
+        <p id="history-info" hidden></p>
+      </article>
+    </section>
     <section>
       <div class="heading">
         <h2>当前会话</h2>
@@ -101,6 +133,8 @@
       <button id="help" aria-expanded="false" aria-controls="explain">统计说明 <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 16v-5m0-3h.01"/></svg></button>
     </footer>
     <div id="explain" class="card" hidden>
+      <p id="history-detail"></p>
+      <p>全部会话只汇总本机能确认属于同一账户的记录，含子会话可核对的新增用量。已入账的历史在删除会话后保留，其他设备上独有的用量不计入。</p>
       <p>额度取自本机同账户的最近有效记录。百分比和重置时间可能滞后，窗口到期后等待新记录。倒计时使用本机时间。</p>
       <p>缓存命中率 = 命中缓存的输入 ÷ 全部输入。输入已含缓存，输出已含推理。总量以日志中的总 Token 为准。</p>
       <p>点击柱形或明细行查看单轮。每轮按累计量的变化计算，一轮可有多条用量记录。标有“记录不全”的轮次仅供参考。</p>

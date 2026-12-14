@@ -63,7 +63,8 @@ try {
     ids.push(thread.id);
     const file=join(dir,'rollout-fixture-'+thread.id+'.jsonl');
     files.push(file);
-    writeFileSync(file,JSON.stringify({type:'session_meta',payload:{id:thread.id}})+'\n'+event('task_started')+record(count,count));
+    writeFileSync(file,JSON.stringify({type:'session_meta',payload:{id:thread.id,
+      creator_account_id:'demo',creator_user_id:'test'}})+'\n'+event('task_started')+record(count,count));
   }
   assert.notEqual(ids[0],ids[1]);
   const status=await rpc('mcpServerStatus/list',{threadId:ids[0]});
@@ -85,16 +86,26 @@ try {
     console.log(i?'B':'A',tool,out.total.total);
     return out;
   };
-  assert.equal((await call(0)).total.total,100);
-  assert.equal((await call(1)).total.total,200);
+  const first=await call(0);
+  assert.equal(first.total.total,100);
+  assert.equal(first.history.total,300);
+  assert.equal(first.history.persistent,true,'Codex must supply PLUGIN_DATA');
+  const saved=await call(0,'set_usage_start',{start:'2000-01-01'});
+  assert.equal(saved.history.from,'2000-01-01');
+  const second=await call(1);
+  assert.equal(second.total.total,200);
+  assert.equal(second.history.from,'2000-01-01');
   appendFileSync(files[0],record(137,37));
   const [a,b]=await Promise.all([call(0,'read_local_usage',{force:false,end:0}),call(1,'read_local_usage',{force:true,end:0})]);
   assert.equal(b.total.total,200);
   assert.equal(a.total.total,137);
   assert.equal(a.last.total,37);
   assert.equal(a.turns[0].calls,2);
-  assert.equal((await call(0)).total.total,137);
-  console.log('PASS: A/B/A, resource, concurrent reads, local append. No UI switch simulated.');
+  assert.equal((await call(0)).history.total,337);
+  assert.equal((await call(1)).history.total,337);
+  assert.ok(existsSync(join(home,'plugins','data','agent-plugins',
+    createHash('sha256').update(market.marketplaceName).update(Buffer.from([0])).update('usage-dashboard').digest('hex'),'usage.db')));
+  console.log('PASS: A/B/A, HTML, shared PLUGIN_DATA, saved start, concurrent append. No UI switch simulated.');
 } finally {
   if(host && host.exitCode==null) {
     host.stdin.end();

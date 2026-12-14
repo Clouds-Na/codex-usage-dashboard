@@ -2,7 +2,9 @@ import {readdirSync,watch} from 'node:fs';
 import {open} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createZstdDecompress} from 'node:zlib';
-import {Session,snapshot,threadFrom,threadPattern} from './usage.mjs';
+import {setTimeout as wait} from 'node:timers/promises';
+import {Session,digest,snapshot,threadFrom,threadPattern} from './usage.mjs';
+import {Ledger} from './ledger.mjs';
 
 const MAX_RECORD = 4*1024*1024;
 const relevant = /"type"\s*:\s*"(?:token_count|task_started|task_complete|turn_started|turn_complete|turn_aborted|task_aborted)"/;
@@ -21,8 +23,8 @@ class Lines {
     while (start < chunk.length) {
       const next = chunk.indexOf(10,start);
       const part = chunk.subarray(start,next === -1 ? chunk.length : next);
+      this.bytes += part.length;
       if (!this.skip) {
-        this.bytes += part.length;
         if (this.bytes <= MAX_RECORD) this.parts.push(part);
         else {
           if (!this.session.header) throw new Error('large-header');
@@ -65,26 +67,39 @@ async function tail(handle,end) {
   return buf;
 }
 
-async function updateFile(entry, previous, detailed, metrics) {
+async function attempt(entry,previous,ledger,metrics) {
   const {file,id,compressed} = entry;
+  const key=digest(id);
   const handle = await open(file,'r');
+  let owner;
   try {
     const stat = await handle.stat({bigint:true});
-    const identity = [stat.dev,stat.ino,stat.birthtimeNs].join('-');
+    const identity = digest([file,stat.dev,stat.ino,stat.birthtimeNs].join('-'));
     const size = Number(stat.size);
     if (!stat.isFile() || !Number.isSafeInteger(size)) throw new Error('invalid-size');
-    let state = previous;
-    if (state?.file!==file || state.identity!==identity || (detailed && !state.session.detailed))
-      state = null;
+    let state = previous?.identity===identity ? previous : null;
     if (state && size===state.size && stat.mtimeNs===state.mtimeNs) return state;
-    if (state && (compressed || size<=state.size || !(await tail(handle,state.size)).equals(state.tail)))
-      state = null;
+    const stored=ledger.checkpoint(key);
+    if (stored?.identity===identity && stored.revision!==state?.revision) {
+      const session=Session.restore(id,stored.snapshot);
+      state={identity,session,lines:new Lines(session),size:stored.offset,mtimeNs:BigInt(stored.mtime),
+        revision:stored.revision,anchor:stored.anchor};
+      if (size===state.size && stat.mtimeNs===state.mtimeNs) {
+        metrics.hits++;
+        return state;
+      }
+    }
+    owner=ledger.claim(key,stored?.revision);
+    if (!owner) return null;
+    if (state && (compressed || size<=state.size || digest(await tail(handle,state.size))!==state.anchor))
+      state=null;
     if (!state) {
-      const session = new Session(id,detailed);
-      state = {file,identity,size:0,session,lines:new Lines(session)};
+      const session = new Session(id,true);
+      state = {identity,size:0,session,lines:new Lines(session)};
       metrics.rebuilds++;
     }
     if (size > state.size) {
+      const expected=size-state.size;
       const stream = handle.createReadStream({start:state.size,end:size-1,autoClose:false});
       const decoder = compressed ? createZstdDecompress() : stream;
       if (compressed) {
@@ -93,19 +108,44 @@ async function updateFile(entry, previous, detailed, metrics) {
       }
       try {
         for await (const chunk of decoder) state.lines.push(chunk);
+        if (stream.bytesRead!==expected) throw new Error('truncated');
         if (compressed) state.lines.finish();
       } finally {
         if (compressed) decoder.destroy();
       }
       metrics.bytes += size-state.size;
     }
-    state.tail = compressed ? empty : await tail(handle,size);
+    const after=await handle.stat({bigint:true});
+    if (after.size<stat.size || (after.size===stat.size && after.mtimeNs!==stat.mtimeNs))
+      throw new Error('changed-during-read');
+    state.anchor = compressed ? '' : digest(await tail(handle,size));
     state.size = size;
     state.mtimeNs = stat.mtimeNs;
+    // Retain incomplete lines in memory only. On restart replay from the last
+    // complete newline, even when a UTF-8 character was split between chunks.
+    const offset=compressed ? size : size-state.lines.bytes;
+    const anchor=offset===size ? state.anchor : digest(await tail(handle,offset));
+    if (!state.session.header) return state;
+    if (!ledger.save(key,owner,state,offset,anchor)) return null;
+    state.session.pending.length=0;
+    state.revision=owner;
+    owner=null;
     return state;
   } finally {
     await handle.close();
+    if (owner) ledger.release(key,owner);
   }
+}
+
+async function updateFile(entry,previous,ledger,metrics) {
+  const deadline=Date.now()+18000;
+  do {
+    const state=await attempt(entry,previous,ledger,metrics);
+    if (state) return state;
+    previous=null;
+    await wait(25);
+  } while (Date.now()<deadline);
+  throw new Error('busy');
 }
 
 function discover(root) {
@@ -136,7 +176,9 @@ function discover(root) {
 // Watchers only mark changes. The next visible-panel request drains the queue.
 // The current file is always checked, all directories are reconciled periodically.
 export class LogStore {
-  constructor(root) {
+  constructor(root,{dataDir,zone}={}) {
+    this.dataDir=dataDir;
+    this.zone=zone;
     this.root=root;
     this.states=new Map();
     this.files=new Map();
@@ -146,7 +188,7 @@ export class LogStore {
     this.rescan=true;
     this.checked=0;
     this.queue=Promise.resolve();
-    this.metrics={bytes:0,rebuilds:0,signals:0};
+    this.metrics={bytes:0,rebuilds:0,signals:0,hits:0};
   }
 
   listen() {
@@ -168,11 +210,18 @@ export class LogStore {
       } catch { /* Missing directory or watcher unavailable. Periodic reconciliation still works. */ }
     }
     clearTimeout(this.idle);
-    this.idle=setTimeout(()=>this.close(),90000);
+    this.idle=setTimeout(()=>this.stopWatching(),90000);
     this.idle.unref();
   }
 
   close() {
+    this.stopWatching();
+    this.ledger?.close();
+    this.ledger=null;
+    this.states.clear();
+  }
+
+  stopWatching() {
     clearTimeout(this.idle);
     for (const w of this.watchers.values()) w.close();
     this.watchers.clear();
@@ -187,7 +236,11 @@ export class LogStore {
     return task;
   }
 
-  async refresh(id,{force=false,end=0}={}) {
+  async refresh(id,{force=false,end=0,start}={}) {
+    if (!this.ledger) {
+      try { this.ledger=new Ledger(this.dataDir,this.zone); }
+      catch { return {error:'storage'}; }
+    }
     this.listen();
     const scan=force || this.rescan || !this.files.has(id) || Date.now()-this.checked>=20000;
     const changed=this.changed;
@@ -210,21 +263,25 @@ export class LogStore {
         const entry=this.files.get(key);
         if (!entry) continue;
         try {
-          const value=await updateFile(entry,this.states.get(key),key===id,this.metrics);
+          const value=await updateFile(entry,this.states.get(key),this.ledger,this.metrics);
           this.states.set(key,value);
           this.errors.delete(key);
         } catch (e) {
           this.states.delete(key);
-          this.errors.set(key,e.message==='header-mismatch'?'mismatch':'unreadable');
+          this.errors.set(key,e.message==='header-mismatch'?'mismatch':
+            e.code?.startsWith('ERR_SQLITE')?'storage':'unreadable');
           if (e.code==='ENOENT') this.rescan=true;
+          if (e.message==='changed-during-read' || e.message==='truncated') this.changed.add(key);
         }
       }
     };
     await Promise.all(Array.from({length:Math.min(targets.size,4)},worker));
     const session=this.states.get(id)?.session;
     if (!session?.header) return {error:this.errors.get(id) || 'pending'};
+    const history=this.ledger.summary(session.account,start);
+    if (start!==undefined && history.error) return {error:history.error};
     const data=snapshot(session,Array.from(this.states.values(),s=>s.session),end);
-    return {...data,limited:this.incomplete||this.errors.size>0,
+    return {...data,history,limited:this.incomplete||this.errors.size>0,
       watching:this.watchers.has('sessions'), readAt:Date.now()};
   }
 }

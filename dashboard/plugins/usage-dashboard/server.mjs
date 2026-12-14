@@ -28,6 +28,14 @@ const tools=[
       force:{type:'boolean'},end:{type:'integer',minimum:0}
     },additionalProperties:false},annotations,
     _meta:{ui:{visibility:['app']}}
+  },
+  {
+    name:'set_usage_start',title:'保存本机统计起点',
+    description:'在本机保存当前账户的起始日期，空字符串表示全部历史。',
+    inputSchema:{type:'object',properties:{start:{type:'string',maxLength:10},
+      end:{type:'integer',minimum:0}},required:['start'],additionalProperties:false},
+    annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false,idempotentHint:true},
+    _meta:{ui:{visibility:['app']}}
   }
 ];
 
@@ -37,8 +45,8 @@ export function panelHTML() {
     .replace('/* SCRIPT */',()=>load('panel.js'));
 }
 
-export function createService(root=home) {
-  const store=new LogStore(root);
+export function createService(root=home,options={}) {
+  const store=new LogStore(root,options);
   async function route(method,p={}) {
     switch (method) {
       case 'initialize': return {
@@ -59,7 +67,10 @@ export function createService(root=home) {
         const isOpen=p.name===tools[0].name;
         const end=isOpen?0:args.end??0;
         if(!Number.isSafeInteger(end)||end<0)break;
-        const data=await store.read(p._meta,{force:isOpen||args.force===true,end});
+        const saving=p.name==='set_usage_start';
+        if (saving && typeof args.start!=='string') break;
+        const data=await store.read(p._meta,{force:isOpen||args.force===true,end,
+          start:saving ? args.start : undefined});
         return {structuredContent:data,content:[{type:'text',text:JSON.stringify(data)}]};
       }
       default: throw Object.assign(new Error('Method not found'),{code:-32601});
@@ -70,7 +81,7 @@ export function createService(root=home) {
 }
 
 if (import.meta.main) {
-  const service=createService();
+  const service=createService(home,{dataDir:process.env.PLUGIN_DATA});
   for await(const line of createInterface({input:process.stdin,crlfDelay:Infinity})){
     let req;
     try { req=JSON.parse(line); } catch {continue;}

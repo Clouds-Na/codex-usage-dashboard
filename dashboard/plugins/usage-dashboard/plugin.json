@@ -1,13 +1,13 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "usage-dashboard",
-  "version": "1.0.0",
-  "description": "在对话右侧查看账户额度快照、当前会话 Token 用量、缓存命中率和每轮明细。只读本机 Codex 记录。",
+  "version": "2.0.0",
+  "description": "在对话右侧查看今日及自选日期以来的跨会话 Token 用量、账户额度和每轮明细。仅在本机统计。",
   "extensions": {
     "com.openai": {
       "interface": {
         "displayName": "额度消耗仪表盘",
-        "shortDescription": "本地查看账户额度与会话用量",
+        "shortDescription": "查看今日、累计与当前会话用量",
         "category": "Productivity",
         "developerName": "Local Usage",
         "brandColor": "#076C59",

@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 
-const digest = value => createHash('sha256').update(value).digest('hex');
+export const digest = value => createHash('sha256').update(value).digest('hex');
 export const fingerprint = id => digest(id).slice(0,12);
 export const threadPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
@@ -16,7 +16,7 @@ function number(value) {
   return Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-const keys = ['total','input','cached','output','reasoning'];
+export const keys = ['total','input','cached','output','reasoning'];
 function usage(value) {
   if (number(value?.total_tokens) == null) return null;
   const input = number(value.input_tokens);
@@ -28,7 +28,7 @@ function usage(value) {
   };
 }
 
-function difference(end, start) {
+export function difference(end, start) {
   const result = {};
   for (const key of keys) {
     const before = start ? start[key] : 0;
@@ -65,6 +65,23 @@ export class Session {
     this.active = null;
     this.turnId = null;
     this.historyGap = false;
+    this.created = null;
+    this.derived = false;
+    this.epoch = 'initial';
+    this.pending = [];
+  }
+
+  // Checkpoints never include raw lines, message text, file paths or the host's IDs.
+  serialize() {
+    const {id,active,pending,...rest}=this;
+    return JSON.stringify({...rest, running:!!active});
+  }
+
+  static restore(id,json) {
+    const {running,...saved}=JSON.parse(json);
+    const session=Object.assign(new Session(id,true),saved);
+    if (running) session.active=session.turns.at(-1);
+    return session;
   }
 
   gap() {
@@ -78,7 +95,7 @@ export class Session {
       this.active.state = 'interrupted';
       this.gap();
     }
-    this.turnId = payload.turn_id;
+    this.turnId = typeof payload.turn_id==='string' ? digest(payload.turn_id) : null;
     this.active = {
       n:this.turns.length+1, at, calls:0, usage:null,
       state:implicit ? 'unassigned' : 'running', partial:implicit || this.historyGap
@@ -93,6 +110,9 @@ export class Session {
       if (row?.type !== 'session_meta' || (p?.id ?? p?.session_id)?.toLowerCase() !== this.id)
         throw new Error('header-mismatch');
       this.header = true;
+      this.created = Date.parse(p.timestamp) || Date.parse(row.timestamp) || null;
+      this.derived = Boolean(p.parent_thread_id || p.forked_from_id || p.forked_from ||
+        p.parent_session_id || p.history_base || p.source?.subagent);
       // Never merge unattributed logs from different sessions.
       const account = p.creator_account_id, user = p.creator_user_id;
       if (typeof account === 'string' && account && typeof user === 'string' && user)
@@ -104,11 +124,11 @@ export class Session {
     if (p.type === 'token_count') recordLimits(this.limits, p.rate_limits, at);
     if (!this.detailed) return;
     if (p.type === 'task_started' || p.type === 'turn_started') {
-      if (this.active && p.turn_id && this.turnId === p.turn_id) return;
+      if (this.active && typeof p.turn_id==='string' && this.turnId === digest(p.turn_id)) return;
       this.start(p,at);
     } else if (['task_complete','turn_complete','turn_aborted','task_aborted'].includes(p.type)) {
       if (!this.active) return;
-      if (this.turnId && p.turn_id && this.turnId !== p.turn_id) return this.gap();
+      if (this.turnId && typeof p.turn_id==='string' && this.turnId !== digest(p.turn_id)) return this.gap();
       this.active.state = p.type.endsWith('aborted') ? 'interrupted' : 'done';
       if (!this.active.usage || this.active.state === 'interrupted') this.gap();
       this.active = null;
@@ -121,7 +141,18 @@ export class Session {
         return;
       }
       const prior = this.total;
+      // An older replay after a newer sample must not manufacture a new epoch.
+      if (prior && at && this.lastAt && at<this.lastAt && latest.total<prior.total) return;
       const delta = difference(latest,prior);
+      const last = usage(p.info.last_token_usage);
+      // A confirmed counter rollback starts a new segment. Never charge a reset
+      // baseline, pre-fork replay, or an unverified inherited initial balance.
+      const reset = delta.total == null;
+      if (reset) this.epoch = digest(JSON.stringify([at,latest]));
+      const inherited = this.derived && ((this.created && at < this.created) ||
+        (!prior && latest.total !== last?.total));
+      if (this.account && (reset || delta.total > 0))
+        this.pending.push({epoch:this.epoch,at,latest,baseline:Boolean(reset || inherited || !at)});
       this.total = latest;
       if (delta.total === 0) return;
       this.lastAt = at;
@@ -134,7 +165,6 @@ export class Session {
         this.gap();
         return;
       }
-      const last = usage(p.info.last_token_usage);
       this.last = last;
       if (!last || last.total !== delta.total || !at || turn.state === 'unassigned') this.gap();
       if (turn.usage) {

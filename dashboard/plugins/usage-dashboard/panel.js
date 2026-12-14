@@ -147,7 +147,48 @@ function renderTurns(){
     Array.from(parent.children).find(b=>b.dataset.turn===previous)?.focus({preventScroll:true});
 }
 
+function dateHint(message,invalid=false) {
+  $('date-hint').textContent=message;
+  $('date-hint').classList.toggle('invalid',invalid);
+}
+function renderHistory(h) {
+  const available=h && !h.error;
+  $('period').hidden=!available || !h.persistent;
+  $('history-numbers').hidden=!available;
+  const hint=!available?'这份日志缺少账户信息，无法安全合并其他会话。':
+    !h.persistent?'未取得插件数据目录。当前为临时统计，退出后不保留。':
+    !h.earliest?'尚未找到可统计的用量。':'';
+  $('history-info').hidden=!hint;
+  $('history-info').textContent=hint;
+  if ($('period').hidden) showEditor(false);
+  $('history-detail').textContent='';
+  if(!available)return;
+  $('period-text').textContent=h.from?'自 '+h.from.replaceAll('-','/')+' 起':'全部日期';
+  $('period').setAttribute('aria-label','累计起点 · '+$('period-text').textContent);
+  $('today-total').textContent=val(h.todayTotal);
+  $('period-total').textContent=val(h.total);
+  $('history-numbers').classList.toggle('long',Math.max(h.todayTotal,h.total)>=100000000);
+  $('history-detail').textContent='今日按 '+h.zone+' 的零点划分。累计范围内有 '+h.sessions+
+    ' 个会话。'+(h.earliest?'最早记录于 '+h.earliest+'。':'')+
+    (h.uncertain?'部分日志有继承用量、计数重置或时间缺失，无法核实的起始量未计入。':'');
+  $('start-date').max=h.today;
+}
+function showEditor(open) {
+  $('period-form').hidden=!open;
+  $('period').setAttribute('aria-expanded',String(open));
+  if(open) {
+    const h=data.history;
+    $('start-date').value=h.from||h.earliest||h.today;
+    dateHint('按 '+h.zone+' 统计，仅影响累计用量。');
+    $('start-date').focus();
+  }
+}
+function dateBusy(busy) {
+  for (const id of ['start-date','apply-date','all-dates','period','refresh'])
+    $(id).disabled=busy;
+}
 const issues={
+  storage:['未能打开统计数据库','请检查 Codex 的插件数据目录权限或稍后重试。原始日志未改动。'],
   missing:['没有收到会话标识','请在已存在的本地对话中打开此面板。'],
   conflict:['会话标识不一致','已停止显示旧数据，请在当前对话中重新打开面板。'],
   mismatch:['日志与当前会话不匹配','请确认本地记录完整后重试。'],
@@ -184,7 +225,7 @@ function receive(result){
   data=d;
   $('empty').hidden=true;$('content').hidden=false;
   const notices=[];
-  if(d.limited)notices.push('部分本地日志读取失败，额度快照可能滞后。');
+  if(d.limited)notices.push('部分本地日志读取失败，跨会话统计或额度快照可能滞后。');
   if(!d.watching)notices.push('文件监听暂不可用，已改用定时检查。');
   $('notice').hidden=notices.length===0;
   $('notice').textContent=notices.join(' ');
@@ -195,7 +236,7 @@ function receive(result){
   $('quota-title').textContent=d.scope==='account'?'账户额度':'本会话额度快照';
   $('local-detail').textContent='会话指纹 '+d.thread+' · 最近用量 '+stamp(d.lastAt,true)+
     (d.scope==='thread'?'。缺少可核对的账户信息，仅使用本会话快照。':'。');
-  renderLimits();renderSummary();renderTurns();
+  renderHistory(d.history);renderLimits();renderSummary();renderTurns();
 }
 
 // Only the parent MCP host may provide results. No session identifier is accepted from the page.
@@ -206,23 +247,31 @@ function schedule(delay=5000){
   if(auto&&!closed&&!document.hidden&&ready)timer=setTimeout(()=>refresh(false),delay);
 }
 function finish(){
+  if(inflight?.saving)dateBusy(false);
   clearTimeout(inflight?.timeout);
   inflight=null;
   $('refresh').classList.remove('busy');
 }
-function refresh(force=true) {
+function refresh(force=true,start) {
   if(closed||document.hidden)return;
   if(!ready){init();return}
-  if(inflight&&!force)return;
+  if(inflight&&(!force||inflight.saving))return;
+  const saving=start!==undefined;
   clearTimeout(timer);finish();
   const id=++seq;
+  if(saving){dateBusy(true);dateHint('正在保存…')}
   if(force)$('refresh').classList.add('busy');
   const timeout=setTimeout(()=>{
     if(inflight?.id!==id)return;
-    finish();error('service');schedule(10000);
+    finish();
+    if(saving)dateHint('未收到保存结果，请刷新后确认。',true);
+    else error('service');
+    schedule(10000);
   },20000);
-  inflight={id,timeout};
-  send({id,method:'tools/call',params:{name:'read_local_usage',arguments:{force,end}}});
+  inflight={id,timeout,saving};
+  const params=saving?{name:'set_usage_start',arguments:{start,end}}:
+    {name:'read_local_usage',arguments:{force,end}};
+  send({id,method:'tools/call',params});
 }
 function theme(ctx){
   if(ctx?.theme==='light'||ctx?.theme==='dark')document.documentElement.style.colorScheme=ctx.theme;
@@ -230,7 +279,7 @@ function theme(ctx){
 function init(){
   initId=++seq;
   send({id:initId,method:'ui/initialize',params:{protocolVersion:'2026-01-26',
-    appInfo:{name:'usage-dashboard',version:'1.0.0'},appCapabilities:{}}});
+    appInfo:{name:'usage-dashboard',version:'2.0.0'},appCapabilities:{}}});
   clearTimeout(timer);
   timer=setTimeout(()=>{if(!ready)error('service')},12000);
 }
@@ -255,12 +304,27 @@ window.addEventListener('message',event=>{
     schedule(data?5000:1000);return;
   }
   if(!inflight||msg.id!==inflight.id)return;
+  const saving=inflight.saving;
   finish();
-  if(msg.error||msg.result?.isError)error('service');
-  else receive(msg.result);
+  if(saving && (msg.error || msg.result?.isError || msg.result?.structuredContent?.error==='date'))
+    dateHint('未能保存，请检查日期后重试。',true);
+  else if(msg.error||msg.result?.isError)error('service');
+  else {
+    if(saving)showEditor(false);
+    receive(msg.result);
+  }
   schedule(offline?10000:5000);
 });
 $('refresh').onclick=()=>refresh(true);
+$('period').onclick=()=>showEditor($('period-form').hidden);
+$('period-form').onsubmit=e=>{
+  e.preventDefault();
+  if($('start-date').value)refresh(true,$('start-date').value);
+};
+$('all-dates').onclick=()=>refresh(true,'');
+$('period-form').onkeydown=e=>{
+  if(e.key==='Escape'&&!inflight?.saving){showEditor(false);$('period').focus()}
+};
 $('auto').onclick=()=>{
   auto=!auto; $('auto').setAttribute('aria-pressed',String(auto));
   $('auto').title=auto?'暂停自动刷新':'恢复自动刷新';
