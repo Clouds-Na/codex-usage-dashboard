@@ -236,11 +236,13 @@ export class LogStore {
     return task;
   }
 
-  async refresh(id,{force=false,end=0,start}={}) {
+  async refresh(id,{force=false,end=0,start,year,theme}={}) {
     if (!this.ledger) {
       try { this.ledger=new Ledger(this.dataDir,this.zone); }
       catch { return {error:'storage'}; }
     }
+    // Changing the panel's appearance does not need a log scan.
+    if(theme!==undefined)return this.ledger.setTheme(theme);
     this.listen();
     const scan=force || this.rescan || !this.files.has(id) || Date.now()-this.checked>=20000;
     const changed=this.changed;
@@ -278,10 +280,10 @@ export class LogStore {
     await Promise.all(Array.from({length:Math.min(targets.size,4)},worker));
     const session=this.states.get(id)?.session;
     if (!session?.header) return {error:this.errors.get(id) || 'pending'};
-    const history=this.ledger.summary(session.account,start);
+    const history=this.ledger.summary(session.account,start,Date.now(),year);
     if (start!==undefined && history.error) return {error:history.error};
     const data=snapshot(session,Array.from(this.states.values(),s=>s.session),end);
-    return {...data,history,limited:this.incomplete||this.errors.size>0,
+    return {...data,history,theme:this.ledger.theme(),limited:this.incomplete||this.errors.size>0,
       watching:this.watchers.has('sessions'), readAt:Date.now()};
   }
 }

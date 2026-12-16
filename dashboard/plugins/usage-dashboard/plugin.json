@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "usage-dashboard",
-  "version": "2.0.0",
-  "description": "在对话右侧查看今日及自选日期以来的跨会话 Token 用量、账户额度和每轮明细。仅在本机统计。",
+  "version": "2.1.0",
+  "description": "在对话右侧查看今日与累计 Token 用量、每日活动热力图、缓存命中率、账户额度和每轮明细。仅在本机统计。",
   "extensions": {
     "com.openai": {
       "interface": {

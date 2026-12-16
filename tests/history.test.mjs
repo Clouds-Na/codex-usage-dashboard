@@ -44,8 +44,10 @@ test('350 万, midnight boundary, date change, deletion, archive, restore, then 
   assert.equal(data.history.total,3500000);
   assert.equal(summary(t0).todayTotal,3000000);
   assert.equal(summary(t1).todayTotal,500000);
+  assert.deepEqual(summary(t1).activity.days,{'2025-12-13':3000000,'2025-12-14':500000});
   assert.equal(summary(t1+86400000).todayTotal,0);
   assert.equal((await s.read(B,{start})).history.total,500000);
+  assert.deepEqual(summary(t1).activity.days,{'2025-12-14':500000});
   assert.equal((await s.read(A,{start:'2025-02-30'})).error,'date');
   assert.equal((await s.read(A)).history.from,start);
   const other=open();
@@ -62,10 +64,97 @@ test('350 万, midnight boundary, date change, deletion, archive, restore, then 
   assert.equal(after.history.total,3550000);
   assert.equal(after.history.sessions,2);
   assert.equal(after.total.total,1200000);
+  assert.deepEqual(summary(t1+1000).activity.days,{'2025-12-13':3000000,'2025-12-14':550000});
   const amounts=s.ledger.db.prepare('SELECT SUM(input) i,SUM(output) o,SUM(cached) c,SUM(reasoning) r FROM daily').get();
   assert.equal(amounts.i+amounts.o,3550000);
   assert.equal(amounts.c,2485000);
   assert.ok(amounts.r>0);
+});
+
+test('calendar groups one year of daily totals, respects account and start, and does not change the summary',t=>{
+  const {dataDir,stores}=setup(t);
+  const ledger=new Ledger(dataDir,zone);
+  stores.push(ledger);
+  const add=ledger.db.prepare('INSERT INTO daily VALUES(?,?,?,?,?,?,?,?)');
+  for(const [day,thread,total] of [['2023-12-31','A',10],['2024-02-28','A',20],
+      ['2024-02-29','A',30],['2024-02-29','B',40],['2024-12-31','B',50],
+      ['2025-01-01','A',60],['2025-01-02','A',70]])
+    add.run('demo',day,thread,total,total,0,0,0);
+  add.run('other','2024-02-29','C',10000,10000,100,0,0);
+  const now=Date.parse('2024-12-31T16:00:00Z');
+  const read=(year,from)=>ledger.summary('demo',from,now,year);
+  assert.deepEqual(read().activity,{year:2025,firstYear:2023,days:{'2025-01-01':60}});
+  assert.deepEqual(read(2024).activity.days,{'2024-02-28':20,'2024-02-29':70,'2024-12-31':50});
+  assert.equal(read(2024).total,210);
+  assert.equal(read(2024).todayTotal,60);
+  assert.equal(read(2022).activity.year,2023);
+  assert.equal(read(2050).activity.year,2025);
+  const restricted=read(2023,'2024-02-29');
+  assert.deepEqual(restricted.activity,{year:2024,firstYear:2024,days:{'2024-02-29':70,'2024-12-31':50}});
+  assert.equal(restricted.total,180);
+  assert.deepEqual(read(2023,'').activity.days,{'2023-12-31':10});
+  assert.deepEqual(ledger.summary('empty',undefined,now).activity,{year:2025,firstYear:2025,days:{}});
+  assert.deepEqual(ledger.summary(null,undefined,now),{error:'account'});
+});
+
+test('calendar navigation does not reread saved log bytes, and invalid years are rejected',async t=>{
+  const {root,file,open,dataDir,stores}=setup(t);
+  writeFileSync(file(idA),meta(idA)+round(100,100,t0)+round(120,20,t1));
+  const store=open();
+  await store.read(A);
+  const before=store.metrics.bytes;
+  const data=await store.read(A,{year:2025});
+  assert.deepEqual(data.history.activity.days,{'2025-12-13':100,'2025-12-14':20});
+  assert.equal(store.metrics.bytes,before);
+  const service=createService(root,{dataDir,zone});stores.push(service);
+  const call=year=>service.route('tools/call',{name:'read_local_usage',_meta:A,arguments:{year}});
+  assert.deepEqual((await call(2025)).structuredContent.history.activity,data.history.activity);
+  for(const year of [0,-1,10000,2025.5,'2025'])await assert.rejects(call(year),{code:-32602});
+});
+
+test('cache hits and inputs are summed by account and date before calculating rates',t=>{
+  const {dataDir,stores}=setup(t);
+  const ledger=new Ledger(dataDir,zone);
+  stores.push(ledger);
+  const add=(thread,at,input,cached,account='demo')=>ledger.credit(account,thread,[
+    {epoch:'initial',at,latest:{total:input+10,input,cached,output:10,reasoning:0}}
+  ]);
+  const read=from=>ledger.summary('demo',from,t1);
+  add('yesterday',t0,1000,500);
+  add('today-a',t1,100,0);
+  add('today-b',t1,900,900);
+  add('other',t1,5000,0,'other-account');
+  add('future',t1+86400000,5000,0);
+  const all=read('');
+  assert.deepEqual([all.todayInput,all.todayCached,all.input,all.cached],[1000,900,2000,1400]);
+  assert.equal(all.total,2030);
+  assert.equal(all.todayTotal,1020);
+  const restricted=read(start);
+  assert.deepEqual([restricted.todayInput,restricted.todayCached,restricted.input,restricted.cached],
+    [1000,900,1000,900]);
+  assert.equal(read().from,start);
+  assert.equal(read('').cached,1400);
+  const empty=ledger.summary('demo',undefined,t1+2*86400000);
+  assert.deepEqual([empty.todayTotal,empty.todayInput,empty.todayCached],[0,null,null]);
+});
+
+test('incomplete cache data affects only its own range and zero hits stay measurable',t=>{
+  const {dataDir,stores}=setup(t);
+  const ledger=new Ledger(dataDir,zone);
+  stores.push(ledger);
+  const insert=ledger.db.prepare('INSERT INTO daily VALUES(?,?,?,?,?,?,?,?)');
+  insert.run('demo','2025-12-13','a',200,190,null,10,0);
+  insert.run('demo',start,'a',300,280,0,20,0);
+  const read=from=>ledger.summary('demo',from,t1);
+  const all=read('');
+  assert.deepEqual([all.total,all.input,all.cached],[500,null,null]);
+  assert.deepEqual([all.todayInput,all.todayCached],[280,0]);
+  const today=read(start);
+  assert.deepEqual([today.input,today.cached],[280,0]);
+  insert.run('demo',start,'b',120,null,null,null,null);
+  const missing=read();
+  assert.equal(missing.todayTotal,420);
+  assert.deepEqual([missing.todayInput,missing.todayCached,missing.input,missing.cached],[null,null,null,null]);
 });
 
 test('restart restores turns, UTF-8 fragment, offsets and daily progress without saving private text',async t=>{
@@ -194,6 +283,34 @@ test('different OS processes share first scan and append, including a closed pan
   await race(355,changes.reduce((n,v)=>n+Buffer.byteLength(v),0));
   const s=open();assert.equal((await s.read(A)).history.total,355);
   assert.equal(s.metrics.bytes,0);
+});
+
+test('theme defaults to auto, persists across sessions and startup, and never changes usage or date',async t=>{
+  const {file,root,dataDir,stores}=setup(t);
+  writeFileSync(file(idA),meta(idA)+round(100,100,t0));
+  writeFileSync(file(idB),meta(idB)+round(200,200,t1));
+  const open=()=>{
+    const service=createService(root,{dataDir,zone});
+    stores.push(service);
+    return async (name,args={},meta=A)=>(await service.route('tools/call',{name,_meta:meta,arguments:args})).structuredContent;
+  };
+  const call=open();
+  const initial=await call('set_usage_start',{start});
+  assert.equal(initial.theme,'auto');
+  assert.equal((await call('read_local_usage',{theme:'dark'})).theme,'auto');
+  await assert.rejects(call('set_dashboard_theme',{theme:'invalid'}),{code:-32602});
+  assert.equal((await call('set_dashboard_theme',{theme:'dark'},{})).error,'missing');
+  assert.deepEqual(await call('set_dashboard_theme',{theme:'dark'}),{theme:'dark',persistent:true});
+  assert.equal((await call('open_usage_dashboard',{},B)).theme,'dark');
+  stores[0].close();
+  const next=open();
+  const reopened=await next('open_usage_dashboard');
+  assert.equal(reopened.theme,'dark');
+  assert.deepEqual(reopened.history,initial.history);
+  for(const theme of ['light','auto']){
+    await next('set_dashboard_theme',{theme},B);
+    assert.equal((await next('read_local_usage')).theme,theme);
+  }
 });
 
 test('only the settings tool can change the date, scope comes from the host',async t=>{

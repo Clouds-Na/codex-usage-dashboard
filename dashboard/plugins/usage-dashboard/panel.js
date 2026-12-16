@@ -147,12 +147,25 @@ function renderTurns(){
     Array.from(parent.children).find(b=>b.dataset.turn===previous)?.focus({preventScroll:true});
 }
 
+const activity=createActivity({$,text,pad,val,onYear:year=>refresh(false,undefined,year)});
 function dateHint(message,invalid=false) {
   $('date-hint').textContent=message;
   $('date-hint').classList.toggle('invalid',invalid);
 }
+function renderCacheRate(id,label,usage,total) {
+  const badge=$(id);
+  const value=pct(usage);
+  const available=rate(usage)!=null;
+  const detail=available
+    ? '缓存命中 '+val(usage.cached)+' Token\n输入合计 '+val(usage.input)+' Token'
+    : total===0||usage.input===0?'暂无输入 Token':'输入或缓存命中记录不完整';
+  badge.textContent=value;
+  badge.classList.toggle('unavailable',!available);
+  badge.setAttribute('aria-label',label+'缓存命中率 '+value+'\n'+detail);
+}
 function renderHistory(h) {
   const available=h && !h.error;
+  activity.render(available?h:null);
   $('period').hidden=!available || !h.persistent;
   $('history-numbers').hidden=!available;
   const hint=!available?'这份日志缺少账户信息，无法安全合并其他会话。':
@@ -167,6 +180,8 @@ function renderHistory(h) {
   $('period').setAttribute('aria-label','累计起点 · '+$('period-text').textContent);
   $('today-total').textContent=val(h.todayTotal);
   $('period-total').textContent=val(h.total);
+  renderCacheRate('today-rate','今日',{input:h.todayInput,cached:h.todayCached},h.todayTotal);
+  renderCacheRate('period-rate','累计',h,h.total);
   $('history-numbers').classList.toggle('long',Math.max(h.todayTotal,h.total)>=100000000);
   $('history-detail').textContent='今日按 '+h.zone+' 的零点划分。累计范围内有 '+h.sessions+
     ' 个会话。'+(h.earliest?'最早记录于 '+h.earliest+'。':'')+
@@ -179,7 +194,7 @@ function showEditor(open) {
   if(open) {
     const h=data.history;
     $('start-date').value=h.from||h.earliest||h.today;
-    dateHint('按 '+h.zone+' 统计，仅影响累计用量。');
+    dateHint('按 '+h.zone+' 统计，起点适用于累计用量、累计缓存命中率和活动热力图。');
     $('start-date').focus();
   }
 }
@@ -213,13 +228,19 @@ function error(code) {
   $('empty-title').textContent=title;
   $('empty-hint').textContent=hint;
 }
-function receive(result){
-  let d=result?.structuredContent;
-  if(!d){try{d=JSON.parse(result.content[0].text)}catch{return error('service')}}
+function toolData(result){
+  if(result?.structuredContent)return result.structuredContent;
+  try{return JSON.parse(result.content[0].text)}catch{return null}
+}
+function receive(result,requestId=0){
+  const d=toolData(result);
+  if(!d)return error('service');
   if(d?.error)return error(d.error);
   if(!d?.thread||!Array.isArray(d.turns)||!d.limits)return error('service');
   if(activeThread && activeThread!==d.thread)return error('conflict');
   activeThread=d.thread;offline=false;
+  // A refresh started before a theme change may still contain the old preference.
+  if(!themeWrite&&!localTheme&&requestId>=lastThemeChange&&d.theme)applyTheme(d.theme);
   const {readAt,...stable}=d;
   const revision=JSON.stringify(stable);
   data=d;
@@ -248,17 +269,19 @@ function schedule(delay=5000){
 }
 function finish(){
   if(inflight?.saving)dateBusy(false);
+  if(inflight?.changingYear||inflight?.saving)activity.busy(false);
   clearTimeout(inflight?.timeout);
   inflight=null;
   $('refresh').classList.remove('busy');
 }
-function refresh(force=true,start) {
+function refresh(force=true,start,year) {
   if(closed||document.hidden)return;
   if(!ready){init();return}
-  if(inflight&&(!force||inflight.saving))return;
-  const saving=start!==undefined;
+  const saving=start!==undefined,changingYear=year!==undefined;
+  if(inflight&&((!force&&!changingYear)||inflight.saving))return;
   clearTimeout(timer);finish();
   const id=++seq;
+  if(saving||changingYear)activity.busy(true);
   if(saving){dateBusy(true);dateHint('正在保存…')}
   if(force)$('refresh').classList.add('busy');
   const timeout=setTimeout(()=>{
@@ -268,18 +291,60 @@ function refresh(force=true,start) {
     else error('service');
     schedule(10000);
   },20000);
-  inflight={id,timeout,saving};
+  inflight={id,timeout,saving,changingYear};
   const params=saving?{name:'set_usage_start',arguments:{start,end}}:
     {name:'read_local_usage',arguments:{force,end}};
+  const h=data?.history;
+  // Leave the current year implicit so the calendar follows a New Year's rollover.
+  if(!changingYear&&h?.activity&&h.activity.year<Number(h.today.slice(0,4)))year=h.activity.year;
+  if(year!==undefined)params.arguments.year=year;
   send({id,method:'tools/call',params});
 }
-function theme(ctx){
-  if(ctx?.theme==='light'||ctx?.theme==='dark')document.documentElement.style.colorScheme=ctx.theme;
+const systemDark=matchMedia('(prefers-color-scheme: dark)');
+const themeButton=$('theme-toggle');
+let themeMode='auto',hostTheme,themeWrite=null,lastThemeChange=0,localTheme=false;
+function applyTheme(mode=themeMode,animate=!!data){
+  themeMode=mode==='dark'||mode==='light'?mode:'auto';
+  const system=systemDark.matches?'dark':'light';
+  const scheme=themeMode==='auto'?(hostTheme||system):themeMode;
+  const dark=scheme==='dark';
+  const root=document.documentElement;
+  // Restore the initial preference without playing a transition on every panel open.
+  if(animate)root.classList.add('theme-ready');
+  root.style.colorScheme=scheme;
+  root.style.setProperty('--night',dark?'1':'0');
+  themeButton.setAttribute('aria-checked',String(dark));
+  const label=dark?'切换为浅色':'切换为深色';
+  themeButton.title=label+(themeMode==='auto'?' · 正在跟随 Codex':' · Shift + 点击恢复跟随 Codex');
 }
+function theme(ctx){
+  if(ctx?.theme==='light'||ctx?.theme==='dark')hostTheme=ctx.theme;
+  applyTheme();
+}
+systemDark.addEventListener('change',()=>applyTheme());
+function finishTheme(saved){
+  clearTimeout(themeWrite.timeout);
+  themeWrite=null;
+  localTheme=!saved;
+  $('theme-notice').hidden=saved;
+  $('theme-notice').textContent=saved?'':'主题已切换，未能保存到本机。仅本次面板生效。';
+}
+function chooseTheme(mode){
+  applyTheme(mode,true);
+  const id=++seq;
+  lastThemeChange=id;
+  clearTimeout(themeWrite?.timeout);
+  themeWrite={id,timeout:setTimeout(()=>finishTheme(false),8000)};
+  send({id,method:'tools/call',params:{name:'set_dashboard_theme',arguments:{theme:mode}}});
+}
+themeButton.onclick=event=>{
+  const next=themeButton.getAttribute('aria-checked')==='true'?'light':'dark';
+  chooseTheme(event.shiftKey?'auto':next);
+};
 function init(){
   initId=++seq;
   send({id:initId,method:'ui/initialize',params:{protocolVersion:'2026-01-26',
-    appInfo:{name:'usage-dashboard',version:'2.0.0'},appCapabilities:{}}});
+    appInfo:{name:'usage-dashboard',version:'2.1.0'},appCapabilities:{}}});
   clearTimeout(timer);
   timer=setTimeout(()=>{if(!ready)error('service')},12000);
 }
@@ -288,7 +353,13 @@ window.addEventListener('message',event=>{
   const msg=event.data;
   if(msg.method==='ui/resource-teardown'){
     closed=true;finish();clearTimeout(timer);clearInterval(tick);
+    clearTimeout(themeWrite?.timeout);
     send({id:msg.id,result:{}});return;
+  }
+  if(themeWrite&&msg.id===themeWrite.id){
+    const saved=toolData(msg.result);
+    finishTheme(!msg.error&&!msg.result?.isError&&saved?.theme===themeMode&&saved.persistent===true);
+    return;
   }
   if(msg.method==='ui/notifications/host-context-changed'){theme(msg.params);return}
   if(msg.method==='ui/notifications/tool-result'){
@@ -300,6 +371,7 @@ window.addEventListener('message',event=>{
     clearTimeout(timer);
     if(msg.error)return error('service');
     ready=true;theme(msg.result?.hostContext);
+    themeButton.disabled=false;
     send({method:'ui/notifications/initialized',params:{}});
     schedule(data?5000:1000);return;
   }
@@ -311,7 +383,7 @@ window.addEventListener('message',event=>{
   else if(msg.error||msg.result?.isError)error('service');
   else {
     if(saving)showEditor(false);
-    receive(msg.result);
+    receive(msg.result,msg.id);
   }
   schedule(offline?10000:5000);
 });

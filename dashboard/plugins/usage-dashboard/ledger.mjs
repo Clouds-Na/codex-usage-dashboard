@@ -69,8 +69,19 @@ export class Ledger {
     this.db.close();
   }
 
-  transaction(fn) {
-    this.db.exec('BEGIN IMMEDIATE');
+  theme() {
+    const mode=this.sql("SELECT value FROM config WHERE name='theme'").get()?.value;
+    return mode==='dark'||mode==='light'?mode:'auto';
+  }
+
+  setTheme(mode) {
+    if(!['light','dark','auto'].includes(mode))return {error:'theme'};
+    this.sql("INSERT OR REPLACE INTO config(name,value) VALUES('theme',?)").run(mode);
+    return {theme:mode,persistent:this.persistent};
+  }
+
+  transaction(fn,{readOnly=false}={}) {
+    this.db.exec(readOnly?'BEGIN':'BEGIN IMMEDIATE');
     try {
       const result=fn();
       this.db.exec('COMMIT');
@@ -146,22 +157,45 @@ export class Ledger {
         .run(account,key,epoch,JSON.stringify(seg.high),seg.uncertain);
   }
 
-  summary(account,start,now=Date.now()) {
+  summary(account,start,now=Date.now(),year) {
     const today=this.format.format(now);
     if (!account) return {error:'account'};
+    if (start!==undefined && !validStart(start,today)) return {error:'date'};
+    if (start!==undefined && !this.persistent) return {error:'storage'};
+    // The summary and calendar must see the same data even if another panel writes.
+    return this.transaction(()=>this.readHistory(account,start,today,year),{readOnly:start===undefined});
+  }
+
+  readHistory(account,start,today,year) {
     const name='start:'+account;
     if (start!==undefined) {
-      if (!validStart(start,today)) return {error:'date'};
-      if (!this.persistent) return {error:'storage'};
       this.sql('INSERT OR REPLACE INTO config VALUES(?,?)').run(name,start);
     }
     const from=this.sql('SELECT value FROM config WHERE name=?').get(name)?.value??'';
-    const result=this.sql(`SELECT
-      COALESCE(SUM(total) FILTER(WHERE day=?),0) AS todayTotal,
-      COALESCE(SUM(total) FILTER(WHERE day>=?),0) AS total,
-      MIN(day) AS earliest, COUNT(DISTINCT thread) FILTER(WHERE day>=?) AS sessions,
-      EXISTS(SELECT 1 FROM progress WHERE account=? AND uncertain=1) AS uncertain
-      FROM daily WHERE account=? AND day<=?`).get(today,from,from,account,account,today);
-    return {...result,from,today,zone:this.zone,persistent:this.persistent};
+    // SUM skips NULLs. A missing breakdown invalidates only the affected range's rate.
+    const {todayMissing,periodMissing,...result}=this.sql(`SELECT
+      COALESCE(SUM(total) FILTER(WHERE day=:today),0) AS todayTotal,
+      SUM(input) FILTER(WHERE day=:today) AS todayInput,
+      SUM(cached) FILTER(WHERE day=:today) AS todayCached,
+      MAX(input IS NULL OR cached IS NULL) FILTER(WHERE day=:today) AS todayMissing,
+      COALESCE(SUM(total) FILTER(WHERE day>=:fromDay),0) AS total,
+      SUM(input) FILTER(WHERE day>=:fromDay) AS input,
+      SUM(cached) FILTER(WHERE day>=:fromDay) AS cached,
+      MAX(input IS NULL OR cached IS NULL) FILTER(WHERE day>=:fromDay) AS periodMissing,
+      MIN(day) AS earliest, COUNT(DISTINCT thread) FILTER(WHERE day>=:fromDay) AS sessions,
+      EXISTS(SELECT 1 FROM progress WHERE account=:account AND uncertain=1) AS uncertain
+      FROM daily WHERE account=:account AND day<=:today`).get({today,fromDay:from,account});
+    if (todayMissing) result.todayInput=result.todayCached=null;
+    if (periodMissing) result.input=result.cached=null;
+    const currentYear=Number(today.slice(0,4));
+    const firstYear=Number((from||result.earliest||today).slice(0,4));
+    const selected=Number.isInteger(year)?Math.max(firstYear,Math.min(year,currentYear)):currentYear;
+    const prefix=String(selected).padStart(4,'0');
+    const lower=from>prefix+'-01-01'?from:prefix+'-01-01';
+    const upper=selected===currentYear?today:prefix+'-12-31';
+    const rows=this.sql(`SELECT day,SUM(total) AS tokens FROM daily
+      WHERE account=? AND day BETWEEN ? AND ? GROUP BY day ORDER BY day`).all(account,lower,upper);
+    const activity={year:selected,firstYear,days:Object.fromEntries(rows.map(r=>[r.day,r.tokens]))};
+    return {...result,activity,from,today,zone:this.zone,persistent:this.persistent};
   }
 }

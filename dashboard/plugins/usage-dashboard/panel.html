@@ -15,11 +15,28 @@
     </div>
     <div class="controls">
       <button type="button" id="auto" title="暂停自动刷新" aria-pressed="true"><i></i><span>自动更新</span></button>
+      <button type="button" id="theme-toggle" role="switch" aria-label="深色模式" aria-checked="false" disabled>
+        <svg class="theme-sky" aria-hidden="true" viewBox="0 0 60 32">
+          <g class="clouds">
+            <path d="M34 22a3.2 3.2 0 1 1 .6-6.3 5 5 0 0 1 9.6-.7 3.5 3.5 0 1 1 .8 7Z"/>
+            <path opacity=".68" d="M46 11a2 2 0 1 1 .7-3.9 3 3 0 0 1 5.8.2A1.9 1.9 0 1 1 53 11Z"/>
+          </g>
+          <g class="stars">
+            <path d="m17 6 1.2 3.8L22 11l-3.8 1.2L17 16l-1.2-3.8L12 11l3.8-1.2zM24 16l.9 2.6 2.6.9-2.6.9L24 23l-.9-2.6-2.6-.9 2.6-.9z"/>
+            <circle cx="9" cy="18" r="1.2"/><circle cx="15" cy="23" r=".9"/><circle cx="26" cy="8" r=".8"/>
+          </g>
+        </svg>
+        <span class="theme-thumb" aria-hidden="true">
+          <svg id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="currentColor"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+          <svg id="moon" viewBox="0 0 24 24"><path d="M20.8 14.2A9.2 9.2 0 0 1 9.8 3.2a9.1 9.1 0 1 0 11 11Z"/><path d="m17 3 1.1 3.2L21 7.3l-2.9 1L17 11.5l-1.1-3.2-3-1 3-1.1Z"/></svg>
+        </span>
+      </button>
       <button type="button" class="icon" id="refresh" title="立即刷新" aria-label="立即刷新">
         <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></svg>
       </button>
     </div>
   </header>
+  <div id="theme-notice" role="status" hidden></div>
   <div id="notice" role="status" hidden></div>
   <div id="empty" role="status"><div class="loading"></div><strong id="empty-title">正在读取本地记录…</strong><p id="empty-hint"></p></div>
   <div id="content" hidden>
@@ -70,14 +87,50 @@
         <div class="history-numbers" id="history-numbers">
           <div>
             <h3><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>今日 Token</h3>
-            <strong id="today-total">—</strong>
+            <div class="history-value">
+              <strong id="today-total">—</strong>
+              <span class="cache-rate" id="today-rate" role="img" tabindex="0">—</span>
+            </div>
           </div>
           <div>
             <h3><svg viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>累计 Token</h3>
-            <strong id="period-total">—</strong>
+            <div class="history-value">
+              <strong id="period-total">—</strong>
+              <span class="cache-rate" id="period-rate" role="img" tabindex="0">—</span>
+            </div>
           </div>
         </div>
         <p id="history-info" hidden></p>
+      </article>
+    </section>
+    <section id="activity" aria-labelledby="activity-title" hidden>
+      <div class="heading">
+        <h2><button id="activity-toggle" aria-expanded="true" aria-controls="activity-card">
+          <span id="activity-title">Token 活动</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </button></h2>
+        <div class="pages" id="year-nav">
+          <button class="icon" id="year-prev" aria-label="上一年" title="上一年"><svg viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg></button>
+          <span id="activity-year" aria-live="polite"></span>
+          <button class="icon" id="year-next" aria-label="下一年" title="下一年"><svg viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+        </div>
+      </div>
+      <article class="card" id="activity-card">
+        <div id="heat-grid" role="group" aria-label="每日 Token 用量，方向键切换日期"></div>
+        <div id="heat-tip" aria-hidden="true" hidden><span></span><b></b></div>
+        <div class="heat-footer">
+          <span id="activity-count"></span>
+          <div class="heat-legend" aria-label="每日 Token 用量色阶" role="group">
+            少
+            <i data-level="0" title="0 Token"></i>
+            <i data-level="1" title="大于 0，低于 100 万"></i>
+            <i data-level="2" title="100 万至不足 500 万"></i>
+            <i data-level="3" title="500 万至不足 1000 万"></i>
+            <i data-level="4" title="1000 万至不足 3000 万"></i>
+            <i data-level="5" title="3000 万及以上"></i>
+            多
+          </div>
+        </div>
       </article>
     </section>
     <section>
@@ -134,14 +187,17 @@
     </footer>
     <div id="explain" class="card" hidden>
       <p id="history-detail"></p>
+      <p>Token 活动按月分行、按日分列。灰色表示当天没有入账用量，浅灰色表示统计范围外，空心格表示未来日期。绿色由浅至深，分界为 100 万、500 万、1000 万和 3000 万 Token。</p>
       <p>全部会话只汇总本机能确认属于同一账户的记录，含子会话可核对的新增用量。已入账的历史在删除会话后保留，其他设备上独有的用量不计入。</p>
       <p>额度取自本机同账户的最近有效记录。百分比和重置时间可能滞后，窗口到期后等待新记录。倒计时使用本机时间。</p>
+      <p>今日和累计用量旁的百分比是各自时段的缓存命中率。悬停或用 Tab 键选中标签可查看命中量和输入量。无输入或明细不全时显示「—」。</p>
       <p>缓存命中率 = 命中缓存的输入 ÷ 全部输入。输入已含缓存，输出已含推理。总量以日志中的总 Token 为准。</p>
       <p>点击柱形或明细行查看单轮。每轮按累计量的变化计算，一轮可有多条用量记录。标有“记录不全”的轮次仅供参考。</p>
       <p id="local-detail"></p>
     </div>
   </div>
 </main>
+<script>/* ACTIVITY */</script>
 <script>/* SCRIPT */</script>
 </body>
 </html>
